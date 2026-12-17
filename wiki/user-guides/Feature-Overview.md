@@ -31,6 +31,7 @@ ShelfBridge is a comprehensive audiobook progress synchronization solution with 
 
 - **Smart status detection** checks book status during sync
 - **"Want to Read" auto-transition** moves books to "Currently Reading" when progress is detected
+- **Finished books from "Want to Read"** move to "Currently Reading", then to "Read", so Hardcover records one reading session with your Audiobookshelf dates
 - **Status preservation** maintains "Currently Reading" and "Completed" statuses
 - **Seamless integration** happens automatically without user intervention
 - **Progress-first updates** ensures status changes before progress sync for consistency

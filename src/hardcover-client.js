@@ -287,23 +287,9 @@ export class HardcoverClient {
           newStatus: 2,
         },
       );
-      const updatedBook = await this.updateBookStatus(userBookId, 2);
-      if (updatedBook?.status_id !== 2) {
-        logger.error('Could not change book status to Currently Reading', {
-          userBookId,
-        });
-        return false;
-      }
-
-      // Hardcover can create a read as a side effect of this transition. Use
-      // the refreshed state for both session detection and the progress write.
-      progressInfo = await this.getBookCurrentProgress(userBookId);
-      if (progressInfo?.user_book?.status_id !== 2) {
-        logger.error('Could not refresh reading progress after status change', {
-          userBookId,
-        });
-        return false;
-      }
+      // Use the refreshed state for both session detection and the progress write.
+      progressInfo = await this._moveToCurrentlyReading(userBookId);
+      if (!progressInfo) return false;
       currentStatusId = 2;
       statusWasUpdated = true;
     }
@@ -660,6 +646,30 @@ export class HardcoverClient {
     return result;
   }
 
+  /**
+   * Move a book to Currently Reading and fetch its state again, because
+   * Hardcover can create a reading session as a side effect.
+   * @returns {Promise<Object|null>} Refreshed progress, or null on failure
+   */
+  async _moveToCurrentlyReading(userBookId) {
+    const updatedBook = await this.updateBookStatus(userBookId, 2);
+    if (updatedBook?.status_id !== 2) {
+      logger.error('Could not change book status to Currently Reading', {
+        userBookId,
+      });
+      return null;
+    }
+
+    const progressInfo = await this.getBookCurrentProgress(userBookId);
+    if (progressInfo?.user_book?.status_id !== 2) {
+      logger.error('Could not refresh reading progress after status change', {
+        userBookId,
+      });
+      return null;
+    }
+    return progressInfo;
+  }
+
   async markBookCompleted(
     userBookId,
     editionId,
@@ -669,7 +679,23 @@ export class HardcoverClient {
     startedAt = null,
   ) {
     // First get the user_book_read record ID
-    const progressInfo = await this.getBookCurrentProgress(userBookId);
+    let progressInfo = await this.getBookCurrentProgress(userBookId);
+    if (progressInfo?.lookup_failed) {
+      logger.error(
+        'Could not fetch current reading state; skipping completion',
+        { userBookId },
+      );
+      return false;
+    }
+
+    // Going straight from Want to Read to Read makes Hardcover add a second
+    // session, finished today. Pass through Currently Reading and reuse the
+    // session that Hardcover creates there.
+    if (progressInfo?.user_book?.status_id === 1) {
+      progressInfo = await this._moveToCurrentlyReading(userBookId);
+      if (!progressInfo) return false;
+    }
+
     let readId;
 
     if (
