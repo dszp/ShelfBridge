@@ -44,6 +44,9 @@ describe('SyncManager dry-run ISBN search', () => {
       _getEditionProgressBasis: SyncManager.prototype._getEditionProgressBasis,
       _isEditionProgressCapable:
         SyncManager.prototype._isEditionProgressCapable,
+      _isAudioEdition: SyncManager.prototype._isAudioEdition,
+      _findAudiobookReplacement:
+        SyncManager.prototype._findAudiobookReplacement,
       _selectProgressCapableEdition:
         SyncManager.prototype._selectProgressCapableEdition,
       _resolveProgressCapableAutoAddEdition:

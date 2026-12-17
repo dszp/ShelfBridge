@@ -804,7 +804,90 @@ export class SyncManager {
     return { requiresRepair: false, reason: null };
   }
 
-  _selectProgressCapableEdition(absBook, userBook, preferredEdition, title) {
+  _isAudioEdition(edition) {
+    return (
+      Number(edition?.audio_seconds) > 0 ||
+      edition?.reading_format?.format === 'Listened'
+    );
+  }
+
+  /**
+   * Find the audiobook edition to use in place of a matched text edition:
+   * the same ASIN, otherwise the closest running time within 5%.
+   * @returns {Object|null} Null to keep the matched edition
+   */
+  _findAudiobookReplacement(absBook, userBook, matchedEdition) {
+    // A book finished on Hardcover may have been read in print.
+    if (
+      userBook?.status_id === 3 ||
+      this._isAudioEdition(matchedEdition) ||
+      ProgressManager.getBookFormat(absBook) !== 'audiobook'
+    ) {
+      return null;
+    }
+
+    const audioEditions = (userBook?.book?.editions || []).filter(
+      edition => Number(edition.audio_seconds) > 0,
+    );
+    const asin = extractBookIdentifiers(absBook).asin?.toUpperCase();
+    const sameAsin =
+      asin &&
+      audioEditions.find(edition => edition.asin?.toUpperCase() === asin);
+    if (sameAsin) return sameAsin;
+
+    const duration = extractAudioDurationFromAudiobookshelf(absBook);
+    if (!duration) return null;
+    const difference = edition =>
+      Math.abs(Number(edition.audio_seconds) - duration);
+    const [closest] = audioEditions.sort(
+      (left, right) => difference(left) - difference(right),
+    );
+    return closest && difference(closest) <= duration * 0.05 ? closest : null;
+  }
+
+  /**
+   * Point the user's shelf entry at the audiobook that was just synced, when
+   * the shelf still shows a text edition.
+   */
+  async _alignShelfEdition(userBook, edition, title) {
+    if (
+      this.dryRun ||
+      userBook.status_id === 3 ||
+      !userBook.edition ||
+      this._isAudioEdition(userBook.edition) ||
+      !this._isAudioEdition(edition)
+    ) {
+      return;
+    }
+
+    const updated = await this.hardcover.updateUserBookEdition(
+      userBook.id,
+      edition.id,
+    );
+    if (updated) {
+      logger.info(`Changed shelf edition to the audiobook for ${title}`, {
+        userBookId: userBook.id,
+        previousEditionId: userBook.edition.id,
+        editionId: edition.id,
+      });
+      userBook.edition = edition;
+    }
+  }
+
+  _selectProgressCapableEdition(absBook, userBook, matchedEdition, title) {
+    const audiobook = this._findAudiobookReplacement(
+      absBook,
+      userBook,
+      matchedEdition,
+    );
+    if (audiobook) {
+      logger.info(`Using the audiobook edition for ${title}`, {
+        matchedEditionId: matchedEdition?.id,
+        editionId: audiobook.id,
+      });
+    }
+    const preferredEdition = audiobook || matchedEdition;
+
     if (this._isEditionProgressCapable(preferredEdition)) {
       return {
         ...preferredEdition,
@@ -3396,7 +3479,7 @@ export class SyncManager {
           });
         }
 
-        return await this._handleCompletionStatus(
+        const completion = await this._handleCompletionStatus(
           userBook.id,
           selectedEdition,
           title,
@@ -3404,13 +3487,17 @@ export class SyncManager {
           absBook,
           isFinished,
         );
+        if (completion.status === 'completed') {
+          await this._alignShelfEdition(userBook, selectedEdition, title);
+        }
+        return completion;
       }
 
       // Handle progress update
       logger.debug(`Updating progress for ${title}`, {
         progress: progressPercent,
       });
-      return await this._handleProgressStatus(
+      const update = await this._handleProgressStatus(
         userBook.id,
         selectedEdition,
         title,
@@ -3418,6 +3505,10 @@ export class SyncManager {
         absBook,
         author,
       );
+      if (update.status === 'synced') {
+        await this._alignShelfEdition(userBook, selectedEdition, title);
+      }
+      return update;
     } catch (error) {
       logger.error(`Error syncing existing book ${title}`, {
         error: error.message,

@@ -74,6 +74,12 @@ If no library book matches, ShelfBridge searches the catalog and applies `confid
   - **Last Resort**: Physical editions = +5 points
 - **Additional Factors**: Popularity (25%), duration matching (20%), data completeness (15%)
 
+#### Audiobooks matched to a print or ebook edition
+
+When an Audiobookshelf audiobook matches a print or ebook edition in your library, ShelfBridge uses an audiobook edition of the same book instead. It picks the edition with the same ASIN, or the closest running time within 5%. If neither exists, it keeps the matched edition.
+
+After the progress update succeeds, ShelfBridge also changes the edition on your Hardcover shelf to that audiobook, if the shelf shows print or ebook. Books already marked Read on Hardcover keep their edition.
+
 ## 🚀 **Key Improvements**
 
 ### **Separation of Concerns**

@@ -132,6 +132,11 @@ export class HardcoverClient {
                     ) {
                         id
                         status_id
+                        edition {
+                            id
+                            audio_seconds
+                            reading_format { format }
+                        }
                         book {
                             id
                             title
@@ -817,6 +822,51 @@ export class HardcoverClient {
       logger.error('Error updating book status:', error.message);
       return false;
     }
+  }
+
+  /**
+   * Set the edition shown for a book in the user's library. This is separate
+   * from the edition on its reading sessions.
+   * @returns {Promise<boolean>} True if Hardcover confirms the new edition
+   */
+  async updateUserBookEdition(userBookId, editionId) {
+    const mutation = `
+            mutation updateUserBookEdition($userBookId: Int!, $editionId: Int!) {
+                update_user_book(id: $userBookId, object: { edition_id: $editionId }) {
+                    error
+                    user_book {
+                        id
+                        edition_id
+                    }
+                }
+            }
+        `;
+    const variables = {
+      userBookId: safeParseInt(userBookId, 'userBookId'),
+      editionId: safeParseInt(editionId, 'editionId'),
+    };
+
+    let update;
+    try {
+      const result = await this._executeQuery(mutation, variables);
+      update = result?.update_user_book;
+    } catch (error) {
+      logger.error(`Error updating shelf edition: ${error.message}`);
+      return false;
+    }
+
+    if (
+      update?.error ||
+      Number(update?.user_book?.edition_id) !== variables.editionId
+    ) {
+      const failure = new Error(
+        `Hardcover did not change the shelf edition: ${update?.error || 'the new edition was not returned'}`,
+      );
+      logger.error(failure.message, variables);
+      this.requestFailures.push(failure);
+      return false;
+    }
+    return true;
   }
 
   async getBookCurrentProgress(userBookId) {
