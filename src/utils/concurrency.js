@@ -55,6 +55,10 @@ export class RateLimiter {
       duration: 60, // Per 60 seconds (1 minute)
       blockDuration: 60, // Block for 60 seconds if limit exceeded
       execEvenly: true, // Spread requests evenly across the duration
+      // The library's default floor (duration / points) is multiplied by the
+      // number of requests already made, so each wait grows longer than the last.
+      // Without the floor, spacing stays near duration / points.
+      execEvenlyMinDelayMs: 0,
     });
 
     // Clean up old request counts every minute

@@ -62,6 +62,37 @@ describe('RateLimiter', () => {
     }
   });
 
+  it('keeps the wait between requests steady as more are made', async () => {
+    const spacingMs = 100;
+    const limiter = new RateLimiter(60000 / spacingMs);
+    try {
+      const uniqueKey = `test-spacing-${Date.now()}-${Math.random()}`;
+      const waits = [];
+
+      for (let i = 0; i < 8; i++) {
+        const start = Date.now();
+        await limiter.waitIfNeeded(uniqueKey);
+        waits.push(Date.now() - start);
+        // Waits only grew once requests themselves took time, so simulate that
+        await sleep(150);
+      }
+
+      waits.slice(1).forEach((wait, index) => {
+        const request = index + 2;
+        assert.ok(
+          wait >= spacingMs * 0.8,
+          `Request ${request} was not paced: waited ${wait}ms`,
+        );
+        assert.ok(
+          wait < spacingMs * 2,
+          `Request ${request} waited ${wait}ms, expected about ${spacingMs}ms`,
+        );
+      });
+    } finally {
+      limiter.destroy(); // Clean up interval
+    }
+  });
+
   // Note: Rate limit enforcement testing is skipped since it requires waiting
   // for actual time to pass, which makes tests slow. In production, you'd
   // use dependency injection to mock the timer or use a test-specific rate limiter.
