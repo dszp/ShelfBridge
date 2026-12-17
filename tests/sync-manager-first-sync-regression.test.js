@@ -4,6 +4,46 @@ import { describe, it, mock } from 'node:test';
 import { SyncManager } from '../src/sync-manager.js';
 
 describe('SyncManager first-sync regression protection', () => {
+  it('skips a book when its current Hardcover progress cannot be read', async () => {
+    const handleProgressStatus = mock.fn(async () => ({ status: 'synced' }));
+    const manager = {
+      userId: 'test-user',
+      globalConfig: { prevent_progress_regression: true, force_sync: false },
+      cache: { getSyncTracking: async () => ({ total_syncs: 5 }) },
+      hardcover: {
+        getBookCurrentProgress: async () => ({
+          latest_read: null,
+          user_book: null,
+          has_progress: false,
+          lookup_failed: true,
+        }),
+      },
+      _selectEditionWithCache: async () => ({
+        id: 'edition-1',
+        audio_seconds: 3600,
+      }),
+      _handleProgressStatus: handleProgressStatus,
+    };
+
+    const result = await SyncManager.prototype._syncExistingBook.call(
+      manager,
+      {
+        id: 'abs-1',
+        progress_percentage: 40,
+        media: { metadata: { asin: 'B000000001' } },
+      },
+      { userBook: { id: 'user-book-1', book: { editions: [] } } },
+      'asin',
+      'B000000001',
+      'Unreadable Book',
+      'Author',
+    );
+
+    assert.equal(result.status, 'skipped');
+    assert.match(result.reason, /current Hardcover progress/);
+    assert.equal(handleProgressStatus.mock.callCount(), 0);
+  });
+
   it('blocks an existing Hardcover book from being rolled back on first local sync', async () => {
     const title = 'Existing Hardcover Book';
     const selectedEdition = {

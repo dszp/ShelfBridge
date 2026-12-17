@@ -15,8 +15,18 @@ export class HardcoverClient {
     this.token = normalizeApiToken(token, 'Hardcover');
     this.baseUrl = 'https://api.hardcover.app/v1/graphql';
     this.rateLimiter = new RateLimiter(rateLimitPerMinute);
-    this.semaphore = new Semaphore(semaphoreConcurrency);
+    // Hardcover allows a burst of only 10 requests. The rate limiter paces each
+    // waiting caller separately, so concurrent callers drain that burst.
+    this.semaphore = new Semaphore(1);
+    if (semaphoreConcurrency > 1) {
+      logger.warn(
+        `hardcover_semaphore is ${semaphoreConcurrency}, but Hardcover requests are sent one at a time. Set it to 1 to remove this warning.`,
+      );
+    }
     this.retryManager = HardcoverRetryManager;
+    // Most methods log a failed request and return a fallback value, so failures
+    // are also kept here for the sync summary.
+    this.requestFailures = [];
 
     // Create HTTPS agent with keep-alive for connection reuse (Hardcover is always HTTPS)
     this._httpsAgent = createHttpAgent(true, {
@@ -40,7 +50,7 @@ export class HardcoverClient {
     });
 
     logger.debug('HardcoverClient initialized', {
-      semaphoreConcurrency,
+      semaphoreConcurrency: 1,
       rateLimitPerMinute,
       keepAlive: true,
     });
@@ -859,7 +869,12 @@ export class HardcoverClient {
       };
     } catch (error) {
       logger.error('Error getting book current progress:', error.message);
-      return { latest_read: null, user_book: null, has_progress: false };
+      return {
+        latest_read: null,
+        user_book: null,
+        has_progress: false,
+        lookup_failed: true,
+      };
     }
   }
 
@@ -1586,9 +1601,18 @@ export class HardcoverClient {
             throw error;
           }
 
-          throw new Error(
+          const error = new Error(
             `GraphQL API request failed with status ${response.status}: ${response.statusText}`,
           );
+          // The retry manager reads the status and wait headers from here. The
+          // full response is left out because its config holds the API token.
+          if (response.status === 429) {
+            error.response = {
+              status: response.status,
+              headers: response.headers,
+            };
+          }
+          throw error;
         }
 
         logger.debug('GraphQL query executed successfully');
@@ -1612,9 +1636,23 @@ export class HardcoverClient {
 
         return response.data.data;
       });
+    } catch (error) {
+      this.requestFailures.push(error);
+      throw error;
     } finally {
       this.semaphore.release();
     }
+  }
+
+  /**
+   * Returns the requests that failed after any retries since the last call,
+   * and clears the list.
+   * @returns {Error[]}
+   */
+  takeRequestFailures() {
+    const failures = this.requestFailures;
+    this.requestFailures = [];
+    return failures;
   }
 
   async getCurrentUser() {

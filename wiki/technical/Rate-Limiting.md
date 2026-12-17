@@ -126,9 +126,11 @@ ShelfBridge implements intelligent exponential backoff for different types of er
 
 All client errors are retried with exponential backoff:
 
-- **429 Too Many Requests**: Aggressive backoff (2s → 4s → 8s)
+- **429 Too Many Requests**: Up to 4 retries. Waits for the time in `Retry-After` or `x-ratelimit-reset`, and longer on repeat failures. Without those headers, uses exponential backoff with jitter (up to 2s → 4s → 8s → 16s). If the server asks for more than 60s, the request fails without a retry.
 - **Other 4xx errors**: Standard backoff (1s → 2s → 4s)
 - **Retryable errors include**: 400, 401, 403, 404, 408, 409, 423, 429
+
+Hardcover requests that still fail are counted as errors in the sync summary.
 
 #### Server Errors (5xx Status Codes)
 

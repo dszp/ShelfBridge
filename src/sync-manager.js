@@ -244,6 +244,8 @@ export class SyncManager {
         await this._syncBooksSequential(booksToProcess, result, null);
       }
 
+      this._recordRequestFailures(result);
+
       // Log final summary with book details
       const duration = (Date.now() - startTime) / 1000;
       result.timing.total = duration;
@@ -292,6 +294,7 @@ export class SyncManager {
         user_id: this.userId,
       });
       result.errors.push(error.message);
+      this._recordRequestFailures(result, error);
 
       // Write failed books report even if sync failed
       if (result.failed_books && result.failed_books.length > 0) {
@@ -323,6 +326,23 @@ export class SyncManager {
         `\n❌ Sync failed for user: ${this.userId}: ${error.message}`,
       );
       return result;
+    } finally {
+      // Covers the early returns above; a no-op when already recorded.
+      this._recordRequestFailures(result);
+    }
+  }
+
+  /**
+   * Add Hardcover requests that failed since the last call to the sync errors
+   * @param {Object} result - Sync result to update
+   * @param {Error} [alreadyRecorded] - Failure the caller has already added
+   */
+  _recordRequestFailures(result, alreadyRecorded = null) {
+    const failures = this.hardcover.takeRequestFailures?.() ?? [];
+    for (const failure of failures) {
+      if (failure !== alreadyRecorded) {
+        result.errors.push(`Hardcover request failed: ${failure.message}`);
+      }
     }
   }
 
@@ -3224,6 +3244,19 @@ export class SyncManager {
         );
       } else if (shouldProtectAgainstRegression) {
         progressInfo = await this.hardcover.getBookCurrentProgress(userBook.id);
+
+        // Without Hardcover's current position we can't tell whether this sync
+        // would move progress backwards, so leave the book for the next run.
+        if (progressInfo?.lookup_failed) {
+          logger.warn(
+            `Skipping ${title}: could not read its current Hardcover progress`,
+          );
+          return {
+            status: 'skipped',
+            reason: 'Could not read current Hardcover progress',
+            title,
+          };
+        }
 
         if (isFirstSync && !progressInfo?.has_progress) {
           shouldProtectAgainstRegression = false;

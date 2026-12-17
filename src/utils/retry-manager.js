@@ -5,6 +5,12 @@
  * with configurable backoff strategies for different error types.
  */
 import logger from '../logger.js';
+import { sleep } from './time.js';
+
+// Longest wait for a rate limit to clear. A server asking for more than this
+// (an exhausted daily quota, for example) fails now instead of stalling the sync.
+const MAX_RATE_LIMIT_WAIT_MS = 60000;
+const RATE_LIMIT_JITTER_MS = 250;
 
 /**
  * Retry strategies for different error types
@@ -64,7 +70,7 @@ const DEFAULT_RETRY_CONFIG = {
   // Rate limiting (429)
   rateLimit: {
     strategy: RetryStrategy.AGGRESSIVE,
-    maxRetries: 2,
+    maxRetries: 4,
     shouldRetry: error => {
       return error.response && error.response.status === 429;
     },
@@ -100,6 +106,46 @@ function calculateBackoffDelay(strategy, attempt) {
     default:
       return 0;
   }
+}
+
+/**
+ * Reads how long the server asked us to wait, from Retry-After (seconds or an
+ * HTTP date) or x-ratelimit-reset (Unix seconds). Returns null if neither is usable.
+ */
+function getServerWaitMs(headers = {}) {
+  const retryAfter = headers['retry-after'];
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const waitMs = Number.isFinite(seconds)
+      ? seconds * 1000
+      : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(waitMs)) return Math.max(0, waitMs);
+  }
+
+  const resetSeconds = Number(headers['x-ratelimit-reset']);
+  if (resetSeconds > 0) return Math.max(0, resetSeconds * 1000 - Date.now());
+
+  return null;
+}
+
+/**
+ * Calculates the wait before retrying a 429. The server's own timing wins, but
+ * repeat failures still back off: one request can cost more than the single
+ * token that a short Retry-After waits for.
+ */
+function calculateRateLimitDelay(error, strategy, attempt) {
+  const backoffMs = calculateBackoffDelay(strategy, attempt);
+  const serverWaitMs = getServerWaitMs(error.response?.headers);
+
+  if (serverWaitMs === null) {
+    const cappedMs = Math.min(backoffMs, MAX_RATE_LIMIT_WAIT_MS);
+    return Math.round(cappedMs / 2 + (Math.random() * cappedMs) / 2);
+  }
+
+  const floorMs = attempt > 0 ? backoffMs / 2 : 0;
+  return Math.round(
+    Math.max(serverWaitMs, floorMs) + Math.random() * RATE_LIMIT_JITTER_MS,
+  );
 }
 
 /**
@@ -143,6 +189,7 @@ export class RetryManager {
   constructor(serviceName, customRetryConfig = {}) {
     this.serviceName = serviceName;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...customRetryConfig };
+    this.sleep = sleep;
   }
 
   /**
@@ -189,8 +236,21 @@ export class RetryManager {
         }
 
         // Calculate backoff delay
-        const backoffMs = calculateBackoffDelay(retryConfig.strategy, attempt);
+        const isRateLimit = retryConfig.category === 'rateLimit';
+        const backoffMs = isRateLimit
+          ? calculateRateLimitDelay(error, retryConfig.strategy, attempt)
+          : calculateBackoffDelay(retryConfig.strategy, attempt);
         const errorType = getErrorType(error, retryConfig.category);
+
+        if (
+          isRateLimit &&
+          backoffMs > MAX_RATE_LIMIT_WAIT_MS + RATE_LIMIT_JITTER_MS
+        ) {
+          logger.error(
+            `${this.serviceName} rate limit needs a ${Math.ceil(backoffMs / 1000)}s wait, more than the ${MAX_RATE_LIMIT_WAIT_MS / 1000}s maximum. Not retrying.`,
+          );
+          throw error;
+        }
 
         // Log retry attempt
         logger.warn(
@@ -213,7 +273,7 @@ export class RetryManager {
 
         // Wait before retry
         if (backoffMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, backoffMs));
+          await this.sleep(backoffMs);
         }
 
         attempt++;

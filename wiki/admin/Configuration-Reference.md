@@ -335,8 +335,8 @@ global:
 - **Default**: `1`
 - **YAML**: `hardcover_semaphore: 1`
 - **Environment**: `SHELFBRIDGE_HARDCOVER_SEMAPHORE=1`
-- **Description**: Maximum concurrent requests to Hardcover API
-- **Recommendation**: Keep at 1 to respect Hardcover's rate limits
+- **Description**: Hardcover requests are always sent one at a time. Values above 1 have no effect and log a warning.
+- **Recommendation**: Keep at 1
 
 #### `hardcover_rate_limit`
 
